@@ -163,6 +163,17 @@ step with the code. No compiled help file is shipped.
   follows column and control resizing, check images are drawn rather than loaded from
   Windows themes, pan gestures reach the tree, and dtFMX drags show a ghost image that
   follows the pointer.
+- A running dtFMX drag can be cancelled: `Escape` on a desktop, and on every platform a
+  release outside the tree. `OnDropOutside` gets that release first, which is where a trash or
+  stop target outside the tree goes; unhandled, the drag is cancelled and nothing moves.
+- The FMX check box and expand/collapse button keep their size whatever the row height. Their
+  default edges are multiplied by the global `VTGlyphScale` (1.35 on Android, 1.0 elsewhere),
+  which an application may change before it creates its trees. The node image still grows
+  with the row, so a tall row can show a large icon.
+- FMX colors without owner draw: `Header.SeparatorColor` paints a flat header with single
+  separator lines, and `ScrollBarThumbColor` colors the scroll bar thumbs.
+- `NodeDataSize` is rounded up to whole pointers, on both frameworks, so the data that
+  descendants keep after the user data is aligned on 32-bit ARM.
 - FireMonkey has no right button outside Windows and never dispatches `WM_RBUTTONUP`, so the
   FMX tree recognises the context gesture itself: `PopupTrigger` (right click, press and hold,
   or both), `PopupDelay`, an `OnContextMenu` event, and a `Popup: TPopup` shown when the

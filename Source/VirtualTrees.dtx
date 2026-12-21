@@ -2697,6 +2697,11 @@ A node can have an area for user data, which can be used to store application de
 GetNodeData to get the address of this area. In addition to assigning a value here you can also use the OnGetNodeDataSize
 event, which is called when NodeDataSize is -1.
 
+A size above 0 is rounded up to whole pointers, whichever way it was set, so reading the property back can give a larger
+value than was assigned. The internal data of descendants lies right after the user data, and 32-bit ARM faults on a
+floating point access at an address that is not a multiple of 4 - a 1-byte record would put the string tree's text
+width cache there.
+
 
 
 See Also
@@ -6436,23 +6441,37 @@ Summary
 Edge length of the check box and radio button images, in logical pixels. FMX only.
 
 Description
-0, the default, derives the size from DefaultNodeHeight, which is the one thing the tree knows that follows screen
-density. Assign a value to override that. The images themselves are drawn at a fixed source size and scaled into this,
-so any value is usable. It also widens the check box hit area, so a box and the tap that hits it always agree.
+0, the default, gives 16 x VTGlyphScale. The check box is a control, not content, so it follows the screen density and
+not the row height: a row made tall for a large icon keeps a check box of the usual size. Assign a value to override
+that; assign 0 to go back to automatic. The images themselves are drawn at a fixed source size and scaled into this, so
+any value is usable. It also widens the check box hit area, so a box and the tap that hits it always agree.
 
 @@TBaseVirtualTree.NodeImageSize
 Summary
 Edge length of the node images, in logical pixels. FMX only.
 
 Description
-0, the default, derives the size from DefaultNodeHeight. See CheckImageSize.
+0, the default, gives two thirds of DefaultNodeHeight, at least 16. The node image is content, so unlike the check box
+and the expand/collapse button it grows with the row: a tall row shows a large icon.
 
 @@TBaseVirtualTree.ToggleButtonSize
 Summary
 Edge length of the expand/collapse button, in logical pixels. FMX only.
 
 Description
-0, the default, derives the size from DefaultNodeHeight. See CheckImageSize.
+0, the default, gives 9 x VTGlyphScale - 9 being the size the glyphs were drawn for - rounded up to an odd edge, because
+the glyphs are drawn around a centre pixel. Like the check box it does not follow the row height; see CheckImageSize. The
++ and - strokes keep a gap of a quarter of the edge, at least 2 pixels, to the button's border, so a larger button keeps
+the same look.
+
+@@VTGlyphScale
+Summary
+Screen density factor for the check box and the expand/collapse button. FMX only.
+
+Description
+While CheckImageSize and ToggleButtonSize are 0, their 16 and 9 pixel edges are multiplied by this. It is 1.35 on Android,
+because the FMX sizes are designed for Windows and come out small on a phone, and 1.0 everywhere else. An application
+that wants another factor assigns it before it creates its trees.
 
 @@TBaseVirtualTree.CancelPendingDragFMX
 Abandons a drag that is pending but has not started, because the gesture turned out to be something else. Called by the
@@ -6461,6 +6480,45 @@ FMX ancestor when its pan gesture fires, and when a node editor opens.
 @@TBaseVirtualTree.CancelPendingSelectFMX
 Abandons a selection that a press left waiting for the release - see SelectOnMouseUp. Called for any recognised gesture,
 and when a node editor opens.
+
+@@TBaseVirtualTree.CancelPendingClickFMX
+Forgets the node a press landed on, so that the release does not report it through OnNodeClick. Called by the FMX ancestor
+as soon as a gesture is recognised: a press that scrolled the list was never a click on the row it began on, and an
+application that opens a group on a single tap would otherwise open the one the scroll began on.
+
+@@TBaseVirtualTree.CancelDrag
+Summary
+Abandons a dtFMX drag that is already running. FMX only.
+
+Description
+No drop happens and nothing moves. The application sees one OnDragOver with dsDragLeave, as it would when a real drag
+leaves a target, so a handler that tracks the drag has a single place to tidy up whichever way the drag ended. Does
+nothing when no drag is running. Escape calls it, and so does a release outside the tree that OnDropOutside did not take.
+
+@@TBaseVirtualTree.OnDropOutside
+Summary
+A dtFMX drag was released with the pointer outside the tree. FMX only.
+
+Description
+ScreenPos is where, in screen coordinates, so the handler can find out what was under it - a trash or stop target of the
+application's own, for instance. Set Handled to say the drop has been dealt with; the drag then ends without anything
+being dropped in the tree. Left False, or with no handler assigned, the drag is cancelled through CancelDrag and nothing
+moves. That is the way out of a started drag on a touch screen, which has no Escape key.
+
+The whole drag runs with the pointer captured, so the release arrives at the tree wherever the pointer is. Without this
+test a drop outside every node would be dmNowhere, which an application reads as the root, and letting go somewhere
+harmless would silently reparent the nodes.
+
+@@TVTDropOutsideEvent
+Handler type for TBaseVirtualTree.OnDropOutside.
+
+@@TBaseVirtualTree.DoDropOutside@TPointF
+Fires OnDropOutside. True when the application has taken the drop that landed off the tree; False, also when no handler
+is assigned, means the drag is cancelled.
+
+@@TBaseVirtualTree.DoExit
+Repaints the tree when it loses the focus, so the selection is drawn in the unfocused colors from then on - what
+WMKillFocus does on the VCL. DoEnter does the same in the focused colors, like WMSetFocus. FMX only.
 
 @@TBaseVirtualTree.ApplyPendingSelectFMX
 Carries out the selection a press left pending, if there is one. Called when the button comes up, and from BeginDrag, so
@@ -6499,7 +6557,9 @@ Summary
 Builds the ghost that follows the pointer for the rest of a dtFMX drag. FMX only.
 
 Description
-A small card carrying the node's image and the text from DoGetDragText, drawn once when the drag starts. It is drawn
+A small card carrying the node's image and the text from DoGetDragText, drawn once when the drag starts. The card has the
+tree's own background behind the row's text color, so it reads like the row it carries whatever colors the tree has, and
+is edged in the focused selection color; it is white when the tree draws no background of its own. It is drawn
 rather than screenshotted, so it is the same on every FMX target and does not depend on the control's own painting at the
 moment the drag begins. See TVTFmxDragImage.
 
@@ -6540,13 +6600,16 @@ last drag position, client coordinates
 coalesces the re-measure walk, see RemeasureVisibleNodesFMX
 
 @@TBaseVirtualTree.FCheckImageSize
-edge length of the check image square, 0 to derive it from DefaultNodeHeight
+edge length of the check image square, 0 for 16 x VTGlyphScale
 
 @@TBaseVirtualTree.FNodeImageSize
 edge length of the node image square, 0 to derive it from DefaultNodeHeight
 
 @@TBaseVirtualTree.FToggleButtonSize
-edge length of the expand/collapse button, 0 to derive it from DefaultNodeHeight
+edge length of the expand/collapse button, 0 for 9 x VTGlyphScale
+
+@@TBaseVirtualTree.FOnDropOutside
+see the OnDropOutside event
 
 @@TBaseVirtualTree.FDottedBrushTreeLines
 used to paint dotted tree lines without special pens
@@ -6683,7 +6746,7 @@ Summary
 The ghost that follows the pointer while a dtFMX drag is running.
 
 Description
-A small bitmap built once when the drag starts and drawn half transparent over everything else, header included, at the
+A small bitmap built once when the drag starts and drawn partly transparent over everything else, header included, at the
 end of the tree's paint. The VCL gets this from the operating system, which hangs a glyph on the drag cursor; FMX has no
 drag cursor to hang anything on and no cursor at all on a touch screen, so the tree draws its own - which is why it works
 the same on Android as on Windows. The bitmap is held at its own pixel size and drawn at the size given to SetBitmap, so
@@ -6706,8 +6769,8 @@ The pointer has moved. Does not repaint - the caller owns that.
 Draws the image, kept whole and inside ABounds so it cannot be carried off the control and disappear.
 
 @@TVTFmxDragImage.Opacity
-How solid the image is drawn, 0 to 1. 0.6 by default: enough to read the row being carried, little enough to see the
-tree through it.
+How solid the image is drawn, 0 to 1. 0.85 by default: the row being carried stays easy to read, and what is under it
+shows through.
 
 @@TVTFmxDragImage.Position
 Where the pointer is, in the tree's own coordinates.
@@ -6794,3 +6857,20 @@ The text colour of the header.
 
 Description
 See NodeFontColor.
+
+@@TVTHeader.SeparatorColor
+Summary
+How the header columns are painted. FMX only.
+
+Description
+Null, the default, paints the columns as buttons with 3D edges. Any other color paints them flat in Background, with a
+single separator line of this color between them, which suits a header in custom colors.
+
+@@TVTBaseAncestorFMX.ScrollBarThumbColor
+Summary
+Color of the scroll bar thumbs. FMX only.
+
+Description
+Paints the thumb of both scroll bars in this color, on top of whatever the style draws - meant for styles where the thumb
+hardly stands out from the track. Null, the default, leaves the style's own thumb alone. The scroll bars'
+OnApplyStyleLookup is used for this, so an application must not assign its own handler to them.

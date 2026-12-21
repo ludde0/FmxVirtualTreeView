@@ -91,6 +91,7 @@ type
     FCarryVelocity: TPointF;     // speed of a fling that was interrupted by a new touch
     FCarryTick: UInt64;
     FInClientAreaSync: Boolean;  // Re-entry guard for SyncHeaderToClientArea.
+    FInScrollBarSync: Boolean;   // Re-entry guard for the scrollbar update in ShowScrollBar.
     FOnUserGesture: TGestureEvent;
     FOnPasteText: TVTPasteTextEvent;
     FOnAfterPaste: TVTAfterPasteEvent;
@@ -648,8 +649,11 @@ begin
   // node it landed on was never chosen. First of all, and whatever the gesture turns out to
   // be: a swipe may take the touch with it - a touch platform does not always follow a
   // consumed gesture with a MouseUp - and a selection left pending would then land on the next
-  // release, on whatever row happened to be under the finger by then.
+  // release, on whatever row happened to be under the finger by then. For the same reason the
+  // release reports no OnNodeClick: an application that opens a group on a single tap would
+  // otherwise open the one the scroll began on.
   CancelPendingSelectFMX;
+  CancelPendingClickFMX;
   StopPopupTimer;
 
   // A drag'n drop in progress owns the finger, and that holds for every gesture rather than for
@@ -1077,17 +1081,43 @@ procedure TVTAncestorFMX.ShowScrollBar(Bar: Integer; AShow: Boolean);
 // nothing tells the header that ClientWidth just moved by ScrollBarSize - filling an empty tree
 // with nodes brings up the vertical scrollbar and the auto-sized column overlaps it until the
 // next resize.
+//
+// The other scrollbar was worked out for the client area as it was, too. UpdateScrollBars sets
+// the vertical range first; when the horizontal bar then appears, ClientHeight shrinks by its
+// height but the vertical range stays as it was, so the tree can't scroll the last node fully into
+// view: ScrollIntoView gets there, and reading the scroll position back right after clamps it to
+// the old range again. So both bars are worked out again until neither comes or goes any more.
 
 var
   OldH, OldV: Boolean;
+  Pass: Integer;
 begin
   OldH := HScrollBar.Visible;
   OldV := VScrollBar.Visible;
 
   inherited;
 
-  if (HScrollBar.Visible <> OldH) or (VScrollBar.Visible <> OldV) then
-    SyncHeaderToClientArea;
+  if (HScrollBar.Visible = OldH) and (VScrollBar.Visible = OldV) then
+    Exit;
+  SyncHeaderToClientArea;
+
+  // A bar that comes or goes during this update lands here again: the loop below sees it.
+  if FInScrollBarSync then
+    Exit; //!!!
+  FInScrollBarSync := True;
+  try
+    for Pass := 1 to 3 do begin
+      OldH := HScrollBar.Visible;
+      OldV := VScrollBar.Visible;
+      UpdateVerticalScrollBar(False);
+      UpdateHorizontalScrollBar(False);
+      if (HScrollBar.Visible = OldH) and (VScrollBar.Visible = OldV) then
+        Break;
+      SyncHeaderToClientArea;
+    end;
+  finally
+    FInScrollBarSync := False;
+  end;
 end;
 
 //----------------------------------------------------------------------------------------------------------------------

@@ -1166,6 +1166,9 @@ type
     function DoEndEdit(pCancel: Boolean = False): Boolean; virtual;
     procedure DoEndOperation(OperationKind: TVTOperationKind); virtual;
     procedure DoEnter(); override;
+{$IFDEF VT_FMX}
+    procedure DoExit(); override;
+{$ENDIF}
     procedure DoExpanded(Node: PVirtualNode); virtual;
     function DoExpanding(Node: PVirtualNode): Boolean; virtual;
     procedure DoFocusChange(Node: PVirtualNode; Column: TColumnIndex); virtual;
@@ -1662,6 +1665,12 @@ type
     /// </summary>
     procedure CancelPendingSelectFMX;
     /// <summary>
+    /// Forgets the node a press landed on, so that the release does not report it through
+    /// OnNodeClick. Called by the FMX ancestor as soon as a gesture is recognised - a press that
+    /// scrolled the list was never a click on the row it began on.
+    /// </summary>
+    procedure CancelPendingClickFMX;
+    /// <summary>
     /// Carries out the selection a press left pending, if there is one. Called when the
     /// button comes up, and before a drag starts, so a dragged node is selected first.
     /// </summary>
@@ -1886,13 +1895,15 @@ type
     property CheckedCount: Integer read GetCheckedCount;
     property CheckImages: TCustomImageList read FCheckImages;
 {$IFDEF VT_FMX}
-    // Both default to 16. Set them from the application for density scaling, e.g.
-    // Tree.CheckImageSize := AdjSize(16). CheckImageSize also widens the check box HIT
-    // area, because the hit test derives it from the same offsets the painter uses.
+    // 0 (the default) gives 16 x VTGlyphScale, whatever the row height. CheckImageSize also
+    // widens the check box HIT area, because the hit test derives it from the same offsets the
+    // painter uses.
     property CheckImageSize: TDimension read GetCheckImageSize write SetCheckImageSize;
+    // 0 (the default) gives two thirds of DefaultNodeHeight, at least 16: the node images
+    // grow with the row, so a tall row shows a large icon.
     property NodeImageSize: TDimension read GetNodeImageEdge write SetNodeImageSize;
-    // Same idea for the expand/collapse glyph. 0 derives it from DefaultNodeHeight, which at
-    // the 24 pixel default gives exactly 9.
+    // The expand/collapse glyph. 0 (the default) gives 9 x VTGlyphScale, whatever the row
+    // height, rounded up to an odd edge.
     property ToggleButtonSize: TDimension read GetToggleButtonEdge write SetToggleButtonSize;
 {$ENDIF}
     property CheckState[Node: PVirtualNode]: TCheckState read GetCheckState write SetCheckState;
@@ -1956,6 +1967,15 @@ type
 
 // utility routines
 function TreeFromNode(Node: PVirtualNode): TBaseVirtualTree;
+
+{$IFDEF VT_FMX}
+var
+  // Screen density for the check box and the expand/collapse button while CheckImageSize and
+  // ToggleButtonSize are 0: their 16 and 9 pixel edges are multiplied by it. 1.35 on Android, as
+  // the FMX sizes are designed for Windows and scaled up for a phone; an application may assign
+  // its own factor before it creates its trees.
+  VTGlyphScale: Single = {$IFDEF ANDROID}1.35{$ELSE}1.0{$ENDIF};
+{$ENDIF}
 
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -2022,6 +2042,19 @@ const
   ClipboardStates = [tsCopyPending, tsCutPending];
   DefaultScrollUpdateFlags = [suoRepaintHeader, suoRepaintScrollBars, suoScrollClientArea, suoUpdateNCArea];
   TreeNodeSize = (SizeOf(TVirtualNode) + (SizeOf(Pointer) - 1)) and not (SizeOf(Pointer) - 1); // used for node allocation and access to internal data
+
+// The user data size rounded up to whole pointers. The internal data of descendants (e.g. the text width cache
+// of TCustomVirtualStringTree, a Single) lies right after the user data, and 32-bit ARM faults on a floating point
+// load or store at an address that is not a multiple of 4 - a 1-byte node record would put it there.
+function AlignedNodeDataSize(ASize: Integer): Integer; inline;
+begin
+  if ASize > 0 then
+    Result := (ASize + (SizeOf(Pointer) - 1)) and not (SizeOf(Pointer) - 1)
+  else
+    Result := ASize;
+end;
+
+const
   /// Default value of the DefaultText property
   MouseButtonDown = [tsLeftButtonDown, tsMiddleButtonDown, tsRightButtonDown];
 
@@ -2491,9 +2524,9 @@ begin
 {$IFDEF VT_FMX}
   // FillSystemCheckImages builds 32px entries; TCustomImageList.Draw scales them into
   // whatever rect it is handed, so these are display sizes, not source sizes.
-  FCheckImageSize := 0;   // 0 = derive from DefaultNodeHeight, see GetCheckImageSize.
-  FNodeImageSize := 0;
-  FToggleButtonSize := 0;   // 0 = derive from DefaultNodeHeight, see GetToggleButtonEdge.
+  FCheckImageSize := 0;   // 0 = 16 x VTGlyphScale, see GetCheckImageSize.
+  FNodeImageSize := 0;    // 0 = derive from DefaultNodeHeight, see GetNodeImageEdge.
+  FToggleButtonSize := 0;   // 0 = 9 x VTGlyphScale, see GetToggleButtonEdge.
   // A press marks a node, the release selects it. See the SelectOnMouseUp property.
   FSelectOnMouseUp := True;
 {$ENDIF}
@@ -4341,7 +4374,10 @@ begin
   else
   begin  // Make sure FNodeDataSize is valid.
     if FNodeDataSize < 0 then // NodeDataSize may be 0 for descendant controls that use only InternalData.
+    begin
       ValidateNodeDataSize(FNodeDataSize);
+      FNodeDataSize := AlignedNodeDataSize(FNodeDataSize);
+    end;
 
     // Take record alignment into account.
     System.Inc(Size, FNodeDataSize);
@@ -4467,6 +4503,7 @@ var
   Size: TSize;
 {$IFDEF VT_FMX}
   Theme: Integer;
+  ButtonInset: Integer;   // gap between the button's edge and its + and - strokes
 {$ELSE}
   Theme: HTHEME;
 {$ENDIF}
@@ -4481,7 +4518,9 @@ var
   begin
     //i hate "with" clause!!! Karol Bieniaszewski
 {$IFDEF VT_FMX}
-    ABitmap.SetSize(9, 9);
+    // Size is the edge from GetToggleButtonEdge, set before the bitmaps are filled.
+    // TSize is TSizeF on FMX (VirtualTrees.FMX), so the edge is rounded here.
+    ABitmap.SetSize(Round(Size.cx), Round(Size.cy));
 
     ABitmap.Canvas.Fill.Color :=  TAlphaColorRec.Null;
     ABitmap.Clear(ABitmap.Canvas.Fill.Color);
@@ -4628,7 +4667,13 @@ begin
                               FMinusBM.Canvas.FillRect(TRect.Create(0, 0, FMinusBM.Width, FMinusBM.Height), 0, 0, [], 1.0);
                               FMinusBM.Canvas.DrawRect(TRect.Create(0, 0, FMinusBM.Width, FMinusBM.Height), 0, 0, [], 1.0);
                               FMinusBM.Canvas.Stroke.Color := FColors.NodeFontColor;
-                              FMinusBM.Canvas.DrawLine(TPoint.Create(2, FMinusBM.Width / 2), TPoint.Create(FMinusBM.Width - 2, FMinusBM.Width / 2), 1.0);
+                              // A quarter of the edge, at least 2: at 9 pixels that is the 2 the
+                              // glyph was drawn with, and a larger button keeps the same look
+                              // instead of the strokes reaching the border.
+                              ButtonInset := Trunc(FMinusBM.Width / 4);
+                              if ButtonInset < 2 then
+                                ButtonInset := 2;
+                              FMinusBM.Canvas.DrawLine(TPoint.Create(ButtonInset, FMinusBM.Width / 2), TPoint.Create(FMinusBM.Width - ButtonInset, FMinusBM.Width / 2), 1.0);
                               FMinusBM.Canvas.EndScene();
 {$ELSE}
                               Pen.Color := FColors.TreeLineColor;
@@ -4733,8 +4778,12 @@ begin
                               FPlusBM.Canvas.FillRect(TRect.Create(0, 0, FPlusBM.Width-1, FPlusBM.Height), 0, 0, [], 1.0);
                               FPlusBM.Canvas.DrawRect(TRect.Create(0, 0, FPlusBM.Width-1, FPlusBM.Height), 0, 0, [], 1.0);
                               FPlusBM.Canvas.Stroke.Color := FColors.NodeFontColor;
-                              FPlusBM.Canvas.DrawLine(TPoint.Create(2, FPlusBM.Canvas.Width/2), TPoint.Create(FPlusBM.Canvas.Width - 2, FPlusBM.Canvas.Width/2), 1.0);
-                              FPlusBM.Canvas.DrawLine(TPoint.Create(FPlusBM.Canvas.Width/2, 2), TPoint.Create(FPlusBM.Canvas.Width/2, FPlusBM.Canvas.Width - 2), 1.0);
+                              // The same inset as the minus glyph.
+                              ButtonInset := Trunc(FPlusBM.Width / 4);
+                              if ButtonInset < 2 then
+                                ButtonInset := 2;
+                              FPlusBM.Canvas.DrawLine(TPoint.Create(ButtonInset, FPlusBM.Canvas.Width/2), TPoint.Create(FPlusBM.Canvas.Width - ButtonInset, FPlusBM.Canvas.Width/2), 1.0);
+                              FPlusBM.Canvas.DrawLine(TPoint.Create(FPlusBM.Canvas.Width/2, ButtonInset), TPoint.Create(FPlusBM.Canvas.Width/2, FPlusBM.Canvas.Width - ButtonInset), 1.0);
 
                               {
                               FPlusBM.Canvas.DrawLine(Point(2, FPlusBM.Canvas.Width / 2), Point(FPlusBM.Canvas.Width - 2, FPlusBM.Canvas.Width / 2), 1.0);
@@ -5233,12 +5282,10 @@ end;
 {$IFDEF VT_FMX}
 // Both sizes only affect painting and the offsets derived from them, so a repaint is all
 // that is needed - no image list is rebuilt, the 32px entries are simply drawn larger.
-// Zero means "work it out", which is the default and what most applications want. The row
-// height is the only thing the tree knows that tracks screen density: an application that
-// scales DefaultNodeHeight for a phone has already made the decision, and repeating it for
-// the check box is a second place to get it wrong. Two thirds of the row height, with a lower
-// bound of 16, is therefore the automatic size - which is exactly 16 at the 24 pixel default
-// row, so a tree that never touches either property looks unchanged.
+// Zero means "work it out", which is the default and what most applications want. The check
+// box is a control, not content: it follows the screen density (VTGlyphScale) and not the row
+// height, so a row made tall for its icons does not get an oversized check box. The node image
+// is content and follows the row: two thirds of the row height, at least 16.
 //
 // Assign a value to override; assign 0 to go back to automatic.
 function TBaseVirtualTree.GetCheckImageSize: TDimension;
@@ -5246,7 +5293,7 @@ begin
   if FCheckImageSize > 0 then
     Result := FCheckImageSize
   else
-    Result := Max(16, Round(FDefaultNodeHeight * 2 / 3));
+    Result := Round(16 * VTGlyphScale);
 end;
 
 //----------------------------------------------------------------------------------------------------------------------
@@ -5287,9 +5334,8 @@ end;
 
 function TBaseVirtualTree.GetToggleButtonEdge: TDimension;
 
-// 3/8 of the row rather than 2/3 as for the images: the glyph sits inside the indent, not in a
-// slot of its own. At the 24 pixel default row that is exactly 9, the size the glyphs were drawn
-// for.
+// 9 pixels, the size the glyphs were drawn for, times the screen density (VTGlyphScale) - not
+// the row height, for the same reason as the check box (see GetCheckImageSize).
 
 var
   LEdge: Integer;
@@ -5297,7 +5343,7 @@ begin
   if FToggleButtonSize > 0 then
     LEdge := Round(FToggleButtonSize)
   else
-    LEdge := Max(9, Round(FDefaultNodeHeight * 3 / 8));
+    LEdge := Round(9 * VTGlyphScale);
   // The glyphs are drawn around a centre pixel - Polygon([2,0],[6,4],[2,8]) for the
   // triangle, and the rectangle's plus and minus strokes likewise - so an even edge puts
   // both half a pixel off. The original comment said it: the box is always of odd size.
@@ -5400,13 +5446,6 @@ begin
       FRoot.SetNodeHeight(FRoot.NodeHeight + Value - FDefaultNodeHeight);
     end;
     FDefaultNodeHeight := Value;
-{$IFDEF VT_FMX}
-    // The glyph edge is derived from the row height while ToggleButtonSize is 0, so the
-    // bitmaps have to be rebuilt when that height moves. FInCreate has already returned
-    // above, so this can never run before the bitmaps exist.
-    if FToggleButtonSize = 0 then
-      PrepareBitmaps(True, False);
-{$ENDIF}
     InvalidateCache;
     if (FUpdateCount = 0) and HandleAllocated and not (csLoading in ComponentState) then
     begin
@@ -5836,6 +5875,7 @@ var
 begin
   if Value < -1 then
     Value := -1;
+  Value := AlignedNodeDataSize(Value);
   if FNodeDataSize <> Value then
   begin
     FNodeDataSize := Value;
@@ -7139,6 +7179,17 @@ end;
 
 //----------------------------------------------------------------------------------------------------------------------
 
+procedure TBaseVirtualTree.CancelPendingClickFMX;
+
+// HandleMouseUp fires OnNodeClick for FLastHitInfo, the hit of the press, wherever the finger
+// came up. Cleared, the release still ends the press as before but reports no click.
+
+begin
+  FLastHitInfo.HitNode := nil;
+end;
+
+//----------------------------------------------------------------------------------------------------------------------
+
 procedure TBaseVirtualTree.ApplyPendingSelectFMX;
 
 // Does what HandleMouseDown does for the selection when SelectOnMouseUp is off, only later:
@@ -7233,8 +7284,8 @@ const
   cRadius = 4;
   cMaxWidth = 260;   // logical px, a caption longer than this is simply cut off
   cBack = TAlphaColor($FFFFFFFF);
-  cBorder = TAlphaColor($FF808080);
 var
+  LBack: TAlphaColor;
   LText: string;
   LImages: TCustomImageList;
   LIndex: TImageIndex;
@@ -7284,11 +7335,18 @@ begin
       LPath := TPathData.Create;
       try
         LPath.AddRectangle(LRect, cRadius, cRadius, AllCorners);
+        // The tree's own background behind the row's own text colour, so the card reads like
+        // the row it carries whatever colours the tree has; white when the tree draws no
+        // background of its own. Edged in the selection colour, the row it was a moment ago.
+        if (Fill.Kind = TBrushKind.Solid) and (TAlphaColorRec(Fill.Color).A > 0) then
+          LBack := Fill.Color
+        else
+          LBack := cBack;
         LBmp.Canvas.Fill.Kind := TBrushKind.Solid;
-        LBmp.Canvas.Fill.Color := cBack;
+        LBmp.Canvas.Fill.Color := LBack;
         LBmp.Canvas.FillPath(LPath, 1.0);
         LBmp.Canvas.Stroke.Kind := TBrushKind.Solid;
-        LBmp.Canvas.Stroke.Color := cBorder;
+        LBmp.Canvas.Stroke.Color := Colors.FocusedSelectionColor;
         LBmp.Canvas.Stroke.Thickness := 1;
         LBmp.Canvas.DrawPath(LPath, 1.0);
       finally
@@ -12627,7 +12685,27 @@ procedure TBaseVirtualTree.DoEnter();
 begin
   inherited;
   EnsureNodeSelected(False);
+{$IFDEF VT_FMX}
+  // What WMSetFocus does in the VCL: the selection is painted in the focused colors from now on.
+  if (FSelectionCount > 0) or not (toGhostedIfUnfocused in FOptions.PaintOptions) then
+    Invalidate;
+{$ENDIF}
 end;
+
+//----------------------------------------------------------------------------------------------------------------------
+
+{$IFDEF VT_FMX}
+procedure TBaseVirtualTree.DoExit();
+begin
+  inherited;
+  // What WMKillFocus does in the VCL: the selection is painted in the unfocused colors from now on.
+  if (FSelectionCount > 0) or not (toGhostedIfUnfocused in FOptions.PaintOptions) then
+    Invalidate
+  else
+    if Assigned(FFocusedNode) then
+      InvalidateNode(FFocusedNode);
+end;
+{$ENDIF}
 
 //----------------------------------------------------------------------------------------------------------------------
 
@@ -15567,22 +15645,20 @@ begin
   // tsMiddleButtonDown] <> [])", so without it BeginDrag(False) is never reached whatever
   // AutoDrag, DoBeforeDrag and OnDragAllowed decide.
   //
-  // Message.Keys is the standard TWMMouse button-state bitmask (MK_LBUTTON/MK_RBUTTON/
-  // MK_MBUTTON), which FillTWMMouse fills in from the TMouseButton passed into MouseDown, so it
-  // is used here the same way WMLButtonDown/WMRButtonDown/WMMButtonDown would use their own
-  // knowledge of which button called them. If none of the three bits are set for some reason,
-  // default to treating it as a left button press, since that is what drag realistically always
-  // means for this control and it is better than silently going back to not working at all.
-  {$IFDEF MSWINDOWS}
-  if (Message.Keys and MK_RBUTTON) <> 0 then
-    DoStateChange([tsRightButtonDown])
-  else if (Message.Keys and MK_MBUTTON) <> 0 then
-    DoStateChange([tsMiddleButtonDown])
+  // The button is read from Message.Msg, which FillTWMMouse sets from the TMouseButton passed into
+  // MouseDown (WM_RBUTTONDOWN for the right button and so on), on every platform. Message.Keys
+  // can't tell: on FMX it holds the TShiftState bits, not the MK_ bitmask, so MK_RBUTTON there is
+  // ssAlt and MK_MBUTTON is ssRight. The right button flag matters beyond the drag test: with it
+  // set, HandleMouseDown keeps a multiple selection when a selected node is right-clicked for its
+  // popup menu, as the VCL tree does.
+  case Message.Msg of
+    WM_RBUTTONDOWN, WM_NCRBUTTONDOWN, WM_RBUTTONDBLCLK, WM_NCRBUTTONDBLCLK:
+      DoStateChange([tsRightButtonDown]);
+    WM_MBUTTONDOWN, WM_NCMBUTTONDOWN, WM_MBUTTONDBLCLK, WM_NCMBUTTONDBLCLK:
+      DoStateChange([tsMiddleButtonDown]);
   else
     DoStateChange([tsLeftButtonDown]);
-  {$ELSE}
-  DoStateChange([tsLeftButtonDown]);
-  {$ENDIF}
+  end;
 {$ENDIF}
   if [tsWheelPanning, tsWheelScrolling] * FStates <> [] then
   begin

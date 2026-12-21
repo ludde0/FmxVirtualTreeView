@@ -232,6 +232,9 @@ type
     property OnDragAllowed;
     property OnDragOver;
     property OnDragDrop;
+{$IFDEF VT_FMX}
+    property OnDropOutside;
+{$ENDIF}
     property OnDrawHint;
     property OnDrawNode;
     property OnEdited;

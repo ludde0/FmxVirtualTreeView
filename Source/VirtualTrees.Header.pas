@@ -1661,6 +1661,27 @@ begin
   with Message do
   begin
     P := TPoint.Create(XPos, YPos);
+{$IF Defined(VT_FMX) and not Defined(ANDROID) and not Defined(IOS)}
+    // A move with the left button no longer down: the release never reached the tree (it can
+    // be lost when the pointer leaves the tree while a column is resized). End the resize here
+    // as the release would have, instead of letting the column follow a free mouse.
+    if ([hsColumnWidthTracking, hsColumnWidthTrackPending, hsHeightTracking,
+         hsHeightTrackPending] * FStates <> []) and
+       not (ssLeft in TShiftState(Word(Message.Keys))) then
+    begin
+      if (hsColumnWidthTracking in FStates) and (FColumns.TrackIndex > NoColumn) then
+        DoAfterColumnWidthTracking(FColumns.TrackIndex);
+      if hsHeightTracking in FStates then
+        DoAfterHeightTracking;
+      FColumns.TrackIndex := NoColumn;
+      FStates := FStates - [hsColumnWidthTracking, hsColumnWidthTrackPending, hsHeightTracking,
+                            hsHeightTrackPending];
+      Invalidate(nil);
+      HandleHeaderMouseMove := True;
+      Result := 0;
+      Exit;
+    end;
+{$ENDIF}
     if hsColumnWidthTrackPending in FStates then
     begin
 {$IFDEF VT_VCL}
@@ -1678,6 +1699,15 @@ begin
         FStates := FStates - [hsHeightTrackPending] + [hsHeightTracking];
         HandleHeaderMouseMove := True;
         Result := 0;
+    end
+    else if (hsColumnWidthTracking in FStates) and (FColumns.TrackIndex = NoColumn) then
+    begin
+      // The column being resized is gone (TrackIndex reset while the mouse was still down, e.g.
+      // by a splitter hit test on the way). Ending the tracking is all that can be done; going on
+      // would index column -1.
+      FStates := FStates - [hsColumnWidthTracking];
+      HandleHeaderMouseMove := True;
+      Result := 0;
     end
     else if hsColumnWidthTracking in FStates then											
     begin

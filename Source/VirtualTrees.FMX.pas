@@ -706,7 +706,7 @@ end;
 constructor TVTFmxDragImage.Create;
 begin
   inherited;
-  FOpacity:= 0.6;   // enough to read the row being carried, little enough to see through it
+  FOpacity:= 0.85;  // the row being carried stays easy to read, and what is under it shows through
 end;
 
 //----------------------------------------------------------------------------------------------------------------------
